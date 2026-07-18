@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { sendMatchEmail } from '@/lib/sendgrid'
 
 export async function POST(request: Request) {
     const { upload_id } = await request.json()
@@ -31,37 +32,36 @@ export async function POST(request: Request) {
     const lensData = await lensResponse.json()
     const visualMatches = lensData.visual_matches || []
 
-    const foundMatches = []
-    const errors = []
+    // Run all 10 CLIP calls in parallel
+    const results = await Promise.all(
+        visualMatches.slice(0, 10).map(async (match: any) => {
+            try {
+                const embedResponse = await fetch(
+                    `https://gracephan-clip-embeddings.hf.space/embed?image_url=${encodeURIComponent(match.image)}`
+                )
+                if (!embedResponse.ok) return null
 
-    for (const match of visualMatches.slice(0, 10)) {
-        try {
-            const embedResponse = await fetch(
-                `https://gracephan-clip-embeddings.hf.space/embed?image_url=${encodeURIComponent(match.image)}`
-            )
+                const embedData = await embedResponse.json()
+                if (!embedData.embedding) return null
 
-            if (!embedResponse.ok) {
-                errors.push({ image: match.image, status: embedResponse.status })
-                continue
+                const similarity = cosineSimilarity(uploadEmbedding, embedData.embedding)
+
+                if (similarity > 0.85) {
+                    return {
+                        title: match.title,
+                        link: match.link,
+                        image: match.image,
+                        similarity,
+                    }
+                }
+                return null
+            } catch {
+                return null
             }
+        })
+    )
 
-            const embedData = await embedResponse.json()
-            if (!embedData.embedding) continue
-
-            const similarity = cosineSimilarity(uploadEmbedding, embedData.embedding)
-
-            if (similarity > 0.85) {
-                foundMatches.push({
-                    title: match.title,
-                    link: match.link,
-                    image: match.image,
-                    similarity,
-                })
-            }
-        } catch (err) {
-            errors.push({ image: match.image, error: String(err) })
-        }
-    }
+    const foundMatches = results.filter(Boolean) as any[]
 
     if (foundMatches.length > 0) {
         const matchRows = foundMatches.map(m => ({
@@ -76,12 +76,48 @@ export async function POST(request: Request) {
             })(),
         }))
 
-        await supabase
+        // Fetch already-rejected listing URLs for this upload
+        const { data: rejectedMatches } = await supabase
             .from('matches')
-            .upsert(matchRows, { onConflict: 'upload_id,listing_url' })
+            .select('listing_url')
+            .eq('upload_id', upload_id)
+            .eq('rejected', true)
+
+        const rejectedUrls = new Set((rejectedMatches || []).map((m: any) => m.listing_url))
+
+        // Filter out rejected matches before upserting
+        const filteredRows = matchRows.filter(m => !rejectedUrls.has(m.listing_url))
+
+        if (filteredRows.length > 0) {
+            await supabase
+                .from('matches')
+                .upsert(filteredRows, { onConflict: 'upload_id,listing_url' })
+
+            console.log('attempting to send email to:', upload.email)
+            console.log('filteredRows count:', filteredRows.length)
+
+            // Send email notification if matches found
+            try {
+                await sendMatchEmail(
+                    upload.email,
+                    upload.image_url,
+                    upload.description || '',
+                    filteredRows.map(m => ({
+                        title: m.title,
+                        listing_url: m.listing_url,
+                        image_url: m.image_url,
+                        similarity: m.similarity,
+                        source: m.source,
+                    }))
+                )
+            } catch (err) {
+                console.error('SendGrid error:', err)
+                // Don't fail the whole request if email fails
+            }
+        }
     }
 
-    return NextResponse.json({ matches: foundMatches, errors, total_checked: visualMatches.length })
+    return NextResponse.json({ matches: foundMatches, total_checked: visualMatches.length })
 }
 
 function cosineSimilarity(a: number[], b: number[]): number {
