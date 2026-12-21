@@ -3,12 +3,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
+import type { Upload } from '@/lib/types'
 
 const supabaseAuth = createClient()
 
+type UploadSummary = Pick<Upload, 'id' | 'image_url' | 'description' | 'created_at'>
+
 export default function Uploads() {
-    const [uploads, setUploads] = useState<any[]>([])
+    const [uploads, setUploads] = useState<UploadSummary[]>([])
     const [loading, setLoading] = useState(true)
 
     useEffect(() => {
@@ -38,9 +42,9 @@ export default function Uploads() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
                 <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0 }}>My uploads</h1>
                 <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                    <a href="/" style={{ fontSize: 13, background: '#000', color: '#fff', padding: '8px 14px', borderRadius: 8, textDecoration: 'none' }}>
+                    <Link href="/" style={{ fontSize: 13, background: '#000', color: '#fff', padding: '8px 14px', borderRadius: 8, textDecoration: 'none' }}>
                         + Upload
-                    </a>
+                    </Link>
                     <button
                         onClick={async () => {
                             await supabaseAuth.auth.signOut()
@@ -54,7 +58,7 @@ export default function Uploads() {
             </div>
 
             {uploads.length === 0 && (
-                <p style={{ color: '#666' }}>No uploads yet. <a href="/" style={{ color: '#000' }}>Upload something →</a></p>
+                <p style={{ color: '#666' }}>No uploads yet. <Link href="/" style={{ color: '#000' }}>Upload something →</Link></p>
             )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

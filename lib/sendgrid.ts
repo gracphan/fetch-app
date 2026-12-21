@@ -10,6 +10,17 @@ interface Match {
     source: string
 }
 
+// Listing titles and URLs come from third-party sites, so escape them
+// before putting them in the email.
+function esc(s: string): string {
+    return s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+}
+
 export async function sendMatchEmail(
     toEmail: string,
     uploadImageUrl: string,
@@ -18,10 +29,10 @@ export async function sendMatchEmail(
 ) {
     const matchesHtml = matches.map(m => `
         <div style="margin-bottom: 20px; padding: 16px; border: 1px solid #eee; border-radius: 8px; font-family: sans-serif;">
-            <img src="${m.image_url}" width="120" height="120" style="border-radius: 8px; object-fit: cover; display: block; margin-bottom: 10px;" />
-            <div style="font-weight: 600; font-size: 14px; margin-bottom: 4px;">${m.title}</div>
-            <div style="font-size: 12px; color: #888; margin-bottom: 8px;">${m.source} · ${Math.round(m.similarity * 100)}% match</div>
-            <a href="${m.listing_url}" style="display: inline-block; padding: 8px 16px; background: #000; color: #fff; border-radius: 6px; text-decoration: none; font-size: 13px;">
+            <img src="${esc(m.image_url)}" width="120" height="120" style="border-radius: 8px; object-fit: cover; display: block; margin-bottom: 10px;" />
+            <div style="font-weight: 600; font-size: 14px; margin-bottom: 4px;">${esc(m.title)}</div>
+            <div style="font-size: 12px; color: #888; margin-bottom: 8px;">${esc(m.source)} · ${Math.round(m.similarity * 100)}% match</div>
+            <a href="${esc(m.listing_url)}" style="display: inline-block; padding: 8px 16px; background: #000; color: #fff; border-radius: 6px; text-decoration: none; font-size: 13px;">
                 View listing →
             </a>
         </div>
@@ -35,9 +46,9 @@ export async function sendMatchEmail(
             <div style="max-width: 500px; font-family: sans-serif; padding: 20px;">
                 <h2 style="margin-bottom: 4px;">Possible matches found</h2>
                 <p style="color: #666; margin-bottom: 20px;">
-                    You were looking for: <strong>${uploadDescription || 'your item'}</strong>
+                    You were looking for: <strong>${esc(uploadDescription) || 'your item'}</strong>
                 </p>
-                <img src="${uploadImageUrl}" width="100" height="100" 
+                <img src="${esc(uploadImageUrl)}" width="100" height="100" 
                     style="border-radius: 8px; object-fit: cover; display: block; margin-bottom: 24px;" />
                 <p style="color: #666; margin-bottom: 16px;">
                     Here's what we found — take a look and see if any are the real thing:

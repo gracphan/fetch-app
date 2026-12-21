@@ -18,6 +18,7 @@ A Vercel Cron job runs step 3 onward every day at 09:00 UTC for every upload who
 - Upload a photo with an optional description
 - Daily automatic search, plus on-demand search
 - Reject matches you don't want, and restore them later
+- Mark the right one with **This is it!**, which also labels data for measuring accuracy
 - Pause or resume searching for each upload
 - Email alerts when new matches are found
 
@@ -46,8 +47,13 @@ app/
   api/check-matches/        POST: search for matches for one upload
   api/cron/                 GET: daily job that checks all active uploads
 lib/
+  matching.ts               Search, score, save, and email pipeline (server only)
+  scoring.ts                Similarity threshold and candidate scoring (pure)
+  embedding.ts              CLIP embedding service client, cosine similarity
+  lens.ts                   Google Lens search through SerpAPI
   supabase/                 Browser, server, and plain Supabase clients
   sendgrid.ts               Match notification email
+scripts/eval/               Accuracy evaluation and speed benchmark (local only)
 middleware.ts               Refreshes the Supabase session on each request
 vercel.json                 Cron schedule
 ```
@@ -112,6 +118,7 @@ create table matches (
   similarity  float8,
   source      text,
   rejected    boolean not null default false,
+  confirmed   boolean not null default false,  -- user said "This is it!"
   unique (upload_id, listing_url)
 );
 ```
@@ -146,6 +153,33 @@ To trigger the daily job by hand:
 ```bash
 curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron
 ```
+
+## Tests
+
+```bash
+npm test            # unit tests (Vitest)
+npm run typecheck
+npm run lint
+```
+
+GitHub Actions runs all three on every push and pull request (`.github/workflows/ci.yml`). The tests cover the matching pipeline, the similarity and threshold logic, the embedding client, email escaping, the API routes' auth checks, and the eval metrics. They mock Supabase, SerpAPI, SendGrid and the embedding service, so they need no keys or network.
+
+## Measuring search quality
+
+The scripts in `scripts/eval/` measure how well matching works, using the same scoring code as the app. They save data in `eval/`, which is git-ignored because it contains users' photos and listing links.
+
+```bash
+npm run eval:collect   # save each upload's top 10 Google Lens results (the only step that uses SerpAPI)
+npm run eval:label     # label them "same item" / "not it" at http://localhost:4000
+npm run eval:run       # accuracy report
+npm run eval:bench     # one-at-a-time vs concurrent scoring speed
+```
+
+- **Collect** starts with labels from the app: **This is it!** counts as a match, and **not a match** counts as not a match. Add any other upload IDs to collect only those, or pass `--force` to refresh Lens results while keeping your labels.
+- **Run** compares Google Lens's own order with CLIP re-ranking (Precision@5, Recall@5, MRR), shows precision and recall for each cutoff from 0.70 to 0.95, and runs everything with and without background removal. Embeddings are cached in `eval/cache/`, so reruns are fast.
+- **Bench** embeds each saved search's candidates one at a time and then all at once. It reports average and p95 times, plus a per-stage breakdown (download, background removal, CLIP) from the embedding service.
+
+Comparing with and without background removal needs the embedding service to support `remove_bg=false`. The scripts check for this and stop if it isn't supported.
 
 ## Deploying
 

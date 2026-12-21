@@ -1,7 +1,9 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
+import { getEmbedding } from '@/lib/embedding'
 
 const supabaseAuth = createClient()
 
@@ -76,26 +78,21 @@ export default function Home() {
 
         setStatus('Generating embedding...')
 
-        const embedUrl = `https://gracephan-clip-embeddings.hf.space/embed?image_url=${encodeURIComponent(urlData.publicUrl)}`
-        console.log('step 6: embed URL being called:', embedUrl)
+        let embedding: number[]
+        try {
+            embedding = await getEmbedding(urlData.publicUrl)
+        } catch (err) {
+            console.error('Embedding failed:', err)
+            // Don't leave a row behind that can never be searched.
+            await supabaseAuth.from('uploads').delete().eq('id', uploadId)
+            setStatus("We couldn't process that image. Please try again in a minute.")
+            return
+        }
 
-        const embedResponse = await fetch(embedUrl)
-        console.log('step 7: embed response status', embedResponse.status)
-
-        const embedData = await embedResponse.json()
-        console.log('embed response:', embedData)
-
-        console.log('about to update row with id:', uploadId)
-        console.log('typeof uploadId:', typeof uploadId)
-
-        const { error: embedError, data: embedUpdateData } = await supabaseAuth
+        const { error: embedError } = await supabaseAuth
             .from('uploads')
-            .update({ embedding: embedData.embedding })
+            .update({ embedding })
             .eq('id', uploadId)
-            .select('id, embedding')
-
-        console.log('embed update error:', embedError)
-        console.log('embed update data:', embedUpdateData)
 
         if (embedError) {
             setStatus('Embedding save failed: ' + embedError.message)
@@ -114,11 +111,11 @@ export default function Home() {
                     <h1 style={{ fontSize: 24, marginBottom: 4 }}>What are you looking for?</h1>
                     <p style={{ color: '#666', fontSize: 13 }}>Signed in as {userEmail}</p>
                 </div>
-                <a href="/uploads" style={{ fontSize: 13, color: '#999', textDecoration: 'none' }}>My uploads →</a>
+                <Link href="/uploads" style={{ fontSize: 13, color: '#999', textDecoration: 'none' }}>My uploads →</Link>
             </div>
 
             <p style={{ color: '#666', marginBottom: 24 }}>
-                Upload a photo and we'll notify you when we find something similar.
+                Upload a photo and we&rsquo;ll notify you when we find something similar.
             </p>
 
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

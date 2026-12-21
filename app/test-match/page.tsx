@@ -4,7 +4,7 @@ import { useState } from 'react'
 
 export default function TestMatch() {
     const [uploadId, setUploadId] = useState('')
-    const [result, setResult] = useState<any>(null)
+    const [result, setResult] = useState<unknown>(null)
     const [loading, setLoading] = useState(false)
 
     const handleTest = async () => {

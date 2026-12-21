@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fetch: label search results</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px 32px 80px; color: #111; background: #fafafa; }
+  header { position: sticky; top: 0; background: #fafafa; padding: 12px 0; z-index: 1; display: flex; gap: 24px; align-items: center; border-bottom: 1px solid #eee; }
+  h1 { font-size: 18px; margin: 0; }
+  .progress { font-size: 14px; color: #555; }
+  .hint { font-size: 13px; color: #888; max-width: 760px; }
+  section { margin-top: 32px; }
+  .original { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 12px; }
+  .original img { width: 180px; height: 180px; object-fit: contain; background: #fff; border: 2px solid #111; border-radius: 10px; }
+  .original .meta { font-size: 13px; color: #666; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .card { background: #fff; border: 2px solid #eee; border-radius: 10px; padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .card.match { border-color: #2D7A4F; background: #F3FBF6; }
+  .card.not_match { border-color: #ddd; opacity: 0.55; }
+  .card img { width: 100%; height: 170px; object-fit: contain; background: #f4f4f4; border-radius: 6px; }
+  .card .title { font-weight: 600; line-height: 1.35; max-height: 3.4em; overflow: hidden; }
+  .card a { color: #888; text-decoration: none; }
+  .buttons { display: flex; gap: 6px; margin-top: auto; }
+  .buttons button { flex: 1; font-size: 12px; padding: 6px 4px; border-radius: 6px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+  .buttons button.on.match { background: #2D7A4F; border-color: #2D7A4F; color: #fff; }
+  .buttons button.on.not_match { background: #555; border-color: #555; color: #fff; }
+  label.filter { font-size: 13px; color: #555; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Label search results</h1>
+  <span class="progress" id="progress"></span>
+  <label class="filter"><input type="checkbox" id="onlyUnlabeled"> Only show unlabeled</label>
+</header>
+<p class="hint">
+  For each candidate, ask: is this the <strong>same product</strong> as the photo with the black border?
+  Similar-looking isn't enough. Scores are hidden on purpose, so they don't sway your answer.
+  Click a selected button again to clear it.
+</p>
+<main id="root"></main>
+
+<script>
+  let data = []
+  const root = document.getElementById('root')
+  const onlyUnlabeled = document.getElementById('onlyUnlabeled')
+
+  function el(tag, props = {}, children = []) {
+    const node = document.createElement(tag)
+    Object.assign(node, props)
+    for (const child of children) node.append(child)
+    return node
+  }
+
+  function updateProgress() {
+    const all = data.flatMap(u => u.candidates)
+    const labeled = all.filter(c => c.label !== null)
+    const matches = all.filter(c => c.label === 'match')
+    document.getElementById('progress').textContent =
+      labeled.length + ' / ' + all.length + ' labeled · ' + matches.length + ' matches'
+  }
+
+  async function setLabel(upload, candidate, label) {
+    const next = candidate.label === label ? null : label
+    const res = await fetch('/api/label', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upload_id: upload.upload_id, link: candidate.link, label: next }),
+    })
+    if (!res.ok) { alert('Saving failed: ' + await res.text()); return }
+    candidate.label = next
+    render()
+  }
+
+  function render() {
+    root.replaceChildren()
+    for (const upload of data) {
+      const candidates = upload.candidates.filter(c => !onlyUnlabeled.checked || c.label === null)
+      if (candidates.length === 0) continue
+
+      const original = el('div', { className: 'original' }, [
+        el('img', { src: upload.image_url, referrerPolicy: 'no-referrer', alt: '' }),
+        el('div', { className: 'meta' }, [
+          el('div', { textContent: upload.description || 'No description' }),
+          el('div', { textContent: upload.upload_id }),
+        ]),
+      ])
+
+      const grid = el('div', { className: 'grid' })
+      for (const c of candidates) {
+        let domain = c.link
+        try { domain = new URL(c.link).hostname.replace(/^www\./, '') } catch {}
+        const button = (label, text) => el('button', {
+          className: label + (c.label === label ? ' on' : ''),
+          textContent: text,
+          onclick: () => setLabel(upload, c, label),
+        })
+        grid.append(el('div', { className: 'card ' + (c.label || '') }, [
+          el('img', { src: c.image, referrerPolicy: 'no-referrer', loading: 'lazy', alt: '' }),
+          el('div', { className: 'title', textContent: '#' + c.position + ' · ' + c.title }),
+          el('a', { href: c.link, target: '_blank', rel: 'noopener noreferrer', textContent: domain + ' ↗' }),
+          el('div', { className: 'buttons' }, [button('match', 'Same item'), button('not_match', 'Not it')]),
+        ]))
+      }
+      root.append(el('section', {}, [original, grid]))
+    }
+    updateProgress()
+  }
+
+  onlyUnlabeled.addEventListener('change', render)
+  fetch('/api/data').then(r => r.json()).then(d => { data = d; render() })
+</script>
+</body>
+</html>

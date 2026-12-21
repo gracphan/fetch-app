@@ -6,7 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "eval:collect": "tsx --env-file=.env.local scripts/eval/collect.mts",
+    "eval:label": "tsx scripts/eval/label.mts",
+    "eval:run": "tsx scripts/eval/run.mts",
+    "eval:bench": "tsx scripts/eval/bench.mts"
   },
   "dependencies": {
     "@sendgrid/mail": "^8.1.6",
@@ -18,12 +24,14 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
+    "@types/node": "^22.20.8",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.9",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "tsx": "^4.23.16",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
   }
 }

@@ -4,18 +4,20 @@
 
 import { useEffect, useState } from 'react'
 import { use } from 'react'
+import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
+import type { Match, Upload } from '@/lib/types'
 
 const supabaseAuth = createClient()
 
 export default function UploadDetail({ params }: { params: Promise<{ id: string }> }) {
     const { id } = use(params)
-    const [upload, setUpload] = useState<any>(null)
-    const [matches, setMatches] = useState<any[]>([])
+    const [upload, setUpload] = useState<Upload | null>(null)
+    const [matches, setMatches] = useState<Match[]>([])
     const [loading, setLoading] = useState(true)
     const [checking, setChecking] = useState(false)
     const [showRejected, setShowRejected] = useState(false)
-    const [rejectedMatches, setRejectedMatches] = useState<any[]>([])
+    const [rejectedMatches, setRejectedMatches] = useState<Match[]>([])
 
     useEffect(() => {
         async function fetchData() {
@@ -63,21 +65,33 @@ export default function UploadDetail({ params }: { params: Promise<{ id: string 
         window.location.href = '/uploads'
     }
 
-    // Set all matches for this upload as rejected so they don't show again
+    // Reject every match the user hasn't confirmed, so they don't show again.
+    // Confirmed matches are kept: they're the user's "this is it" answers.
     const clearMatches = async () => {
-        if (!confirm('Clear all matches for this upload?')) return
+        if (!confirm("Clear all matches you haven't marked as the one?")) return
         await supabaseAuth
             .from('matches')
             .update({ rejected: true })
             .eq('upload_id', id)
-        setMatches([])
+            .eq('confirmed', false)
+        setMatches(matches.filter(m => m.confirmed))
+    }
+
+    // Mark (or unmark) a match as the real thing. Confirmed matches are the
+    // positive labels used to measure search accuracy.
+    const toggleConfirmed = async (matchId: string, confirmed: boolean) => {
+        await supabaseAuth
+            .from('matches')
+            .update({ confirmed })
+            .eq('id', matchId)
+        setMatches(matches.map(m => m.id === matchId ? { ...m, confirmed } : m))
     }
 
     // Reject match, sets rejected=true in DB and removes from UI
     const rejectMatch = async (matchId: string) => {
         await supabaseAuth
             .from('matches')
-            .update({ rejected: true })
+            .update({ rejected: true, confirmed: false })
             .eq('id', matchId)
         setMatches(matches.filter(m => m.id !== matchId))
     }
@@ -116,6 +130,7 @@ export default function UploadDetail({ params }: { params: Promise<{ id: string 
     }
 
     const toggleStatus = async () => {
+        if (!upload) return
         const newStatus = upload.status === 'active' ? 'paused' : 'active'
         await supabaseAuth
             .from('uploads')
@@ -130,7 +145,7 @@ export default function UploadDetail({ params }: { params: Promise<{ id: string 
     return (
         <main style={{ maxWidth: 600, margin: '60px auto', padding: '0 20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                <a href="/uploads" style={{ fontSize: 13, color: '#999', textDecoration: 'none' }}>← Back to uploads</a>
+                <Link href="/uploads" style={{ fontSize: 13, color: '#999', textDecoration: 'none' }}>← Back to uploads</Link>
                 <button
                     onClick={async () => {
                         await supabaseAuth.auth.signOut()
@@ -209,18 +224,18 @@ export default function UploadDetail({ params }: { params: Promise<{ id: string 
 
 
             {matches.length === 0 && !checking && (
-                <p style={{ color: '#999', fontSize: 14 }}>No matches found yet. Hit "Search now" to check.</p>
+                <p style={{ color: '#999', fontSize: 14 }}>No matches found yet. Hit &ldquo;Search now&rdquo; to check.</p>
             )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {matches.map((match, i) => {
+                {matches.map((match) => {
                     const domain = (() => {
                         try { return new URL(match.listing_url).hostname.replace('www.', '') }
                         catch { return match.source || match.listing_url }
                     })()
 
                     return (
-                        <div key={match.id} style={{ display: 'flex', gap: 14, padding: 14, background: '#fff', border: '1px solid #eee', borderRadius: 12 }}>
+                        <div key={match.id} style={{ display: 'flex', gap: 14, padding: 14, background: match.confirmed ? '#F3FBF6' : '#fff', border: match.confirmed ? '1px solid #2D7A4F' : '1px solid #eee', borderRadius: 12 }}>
                             <a href={match.listing_url} target="_blank" rel="noopener noreferrer" style={{ display: 'flex', gap: 14, flex: 1, textDecoration: 'none', color: 'inherit', minWidth: 0 }}>
                                 <img src={match.image_url} alt="" width={90} height={90}
                                     style={{ borderRadius: 8, objectFit: 'cover', flexShrink: 0 }} />
@@ -236,6 +251,23 @@ export default function UploadDetail({ params }: { params: Promise<{ id: string 
                                     </div>
                                 </div>
                             </a>
+                            <button
+                                onClick={() => toggleConfirmed(match.id, !match.confirmed)}
+                                style={{
+                                    fontSize: 12,
+                                    color: match.confirmed ? '#fff' : '#2D7A4F',
+                                    background: match.confirmed ? '#2D7A4F' : 'none',
+                                    border: '1px solid #2D7A4F',
+                                    borderRadius: 6,
+                                    cursor: 'pointer',
+                                    flexShrink: 0,
+                                    alignSelf: 'center',
+                                    padding: '4px 10px',
+                                }}
+                                title={match.confirmed ? 'Undo' : 'This is the item I was looking for'}
+                            >
+                                {match.confirmed ? '✓ This is it' : 'This is it!'}
+                            </button>
                             <button
                                 onClick={() => rejectMatch(match.id)}
                                 style={{ fontSize: 18, color: '#ccc', background: 'none', border: 'none', cursor: 'pointer', flexShrink: 0, alignSelf: 'center', padding: '4px 8px' }}
