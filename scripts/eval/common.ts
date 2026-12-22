@@ -8,7 +8,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { getEmbedding } from '../../lib/embedding'
+import { getEmbedding, getTextEmbedding, type EmbedOptions } from '../../lib/embedding'
 
 export const EVAL_DIR = join(process.cwd(), 'eval')
 export const DATA_DIR = join(EVAL_DIR, 'data')
@@ -18,8 +18,16 @@ export const RESULTS_DIR = join(EVAL_DIR, 'results')
 export type Label = 'match' | 'not_match' | null
 
 // Embedding variants we compare. bg_removed is what production uses.
-export type Mode = 'bg_removed' | 'raw'
-export const MODES: Mode[] = ['bg_removed', 'raw']
+// The names double as cache file names, so don't rename existing ones.
+export const MODE_OPTIONS = {
+    bg_removed: { model: 'clip', removeBackground: true },
+    raw: { model: 'clip', removeBackground: false },
+    dinov2_bg_removed: { model: 'dinov2', removeBackground: true },
+    dinov2_raw: { model: 'dinov2', removeBackground: false },
+} satisfies Record<string, EmbedOptions>
+
+export type Mode = keyof typeof MODE_OPTIONS
+export const MODES = Object.keys(MODE_OPTIONS) as Mode[]
 
 export interface Candidate {
     position: number // rank in the Google Lens results, 1 = first
@@ -87,15 +95,28 @@ export async function mapLimit<T, R>(
     return results
 }
 
-// Embeddings by image URL for one mode. null means the image failed to embed
-// (dead link, blocked download...). Use --retry-failed to try those again.
+// Embeddings by key (an image URL for a mode, or a text for CLIP text) saved
+// to one file. null means it failed to embed (dead link, blocked download...).
+// Use --retry-failed to try those again.
 export class EmbeddingCache {
     private readonly path: string
     private readonly map: Record<string, number[] | null>
 
-    constructor(readonly mode: Mode) {
-        this.path = join(CACHE_DIR, `embeddings-${mode}.json`)
+    constructor(
+        readonly name: string,
+        private readonly fetchEmbedding: (key: string) => Promise<number[]>
+    ) {
+        this.path = join(CACHE_DIR, `embeddings-${name}.json`)
         this.map = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {}
+    }
+
+    static forMode(mode: Mode): EmbeddingCache {
+        return new EmbeddingCache(mode, url => getEmbedding(url, MODE_OPTIONS[mode]))
+    }
+
+    // CLIP text embeddings of item descriptions.
+    static forText(): EmbeddingCache {
+        return new EmbeddingCache('text-clip', getTextEmbedding)
     }
 
     get(url: string): number[] | null {
@@ -112,16 +133,16 @@ export class EmbeddingCache {
         let failed = 0
         await mapLimit(missing, concurrency, async url => {
             try {
-                this.map[url] = await getEmbedding(url, { removeBackground: this.mode === 'bg_removed' })
+                this.map[url] = await this.fetchEmbedding(url)
             } catch (err) {
-                // A service that ignores remove_bg would poison the cache: stop.
-                if (err instanceof Error && err.message.includes('ignored remove_bg')) throw err
+                // An outdated service would poison the cache: stop.
+                if (err instanceof Error && err.message.includes('Deploy the updated Space')) throw err
                 this.map[url] = null
                 failed++
             }
             done++
             if (done % 10 === 0 || done === missing.length) {
-                process.stdout.write(`  ${this.mode}: embedded ${done}/${missing.length}\r`)
+                process.stdout.write(`  ${this.name}: embedded ${done}/${missing.length}\r`)
                 this.save()
             }
         })

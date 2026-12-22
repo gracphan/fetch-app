@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_CANDIDATES, parseEmbedding, scoreCandidates, sourceOf, type LensResult } from '../lib/scoring'
+import { classifyMatch, MAX_CANDIDATES, parseEmbedding, scoreCandidates, scoreCandidatesCombined, sourceOf, type LensResult } from '../lib/scoring'
 
 const UPLOAD = [1, 0]
 const SAME = [1, 0] // similarity 1
@@ -78,5 +78,55 @@ describe('sourceOf', () => {
 
     it('returns "unknown" for a bad URL', () => {
         expect(sourceOf('not a url')).toBe('unknown')
+    })
+})
+
+describe('classifyMatch', () => {
+    it('emails only when both models agree', () => {
+        expect(classifyMatch(0.9, 0.8)).toBe('strong')
+        expect(classifyMatch(0.83, 0.74)).toBe('strong')
+    })
+
+    it('shows a lookalike CLIP likes but DINOv2 does not as possible', () => {
+        // The porch goose: CLIP 0.97, DINOv2 0.84 is strong; a dress at CLIP 0.94, DINOv2 0.65 is not.
+        expect(classifyMatch(0.94, 0.65)).toBe('possible')
+    })
+
+    it('shows a match only DINOv2 is fairly sure of as possible', () => {
+        expect(classifyMatch(0.7, 0.72)).toBe('possible')
+    })
+
+    it('hides what neither model is sure of', () => {
+        expect(classifyMatch(0.84, 0.69)).toBeNull()
+        expect(classifyMatch(0.5, 0.2)).toBeNull()
+    })
+
+    it('uses the CLIP-only rule for uploads without a DINOv2 embedding', () => {
+        expect(classifyMatch(0.86, null)).toBe('strong')
+        expect(classifyMatch(0.85, null)).toBeNull()
+    })
+})
+
+describe('scoreCandidatesCombined', () => {
+    // 2D vectors at a chosen angle give an exact cosine similarity.
+    const at = (sim: number) => [sim, Math.sqrt(1 - sim * sim)]
+    const upload = { clip: [1, 0], dinov2: [1, 0] }
+
+    it('scores with both models and labels each tier', async () => {
+        const listings: Record<string, { clip: number[]; dinov2: number[] }> = {
+            'https://img.example/1.jpg': { clip: at(0.9), dinov2: at(0.8) },  // strong
+            'https://img.example/2.jpg': { clip: at(0.94), dinov2: at(0.6) }, // possible
+            'https://img.example/3.jpg': { clip: at(0.6), dinov2: at(0.3) },  // hidden
+        }
+        const result = await scoreCandidatesCombined(upload, [candidate(1), candidate(2), candidate(3)], async url => listings[url])
+
+        expect(result.map(m => m.tier)).toEqual(['strong', 'possible'])
+        expect(result[0].similarity).toBeCloseTo(0.9)
+        expect(result[0].dino_similarity).toBeCloseTo(0.8)
+    })
+
+    it('skips listings that fail to embed', async () => {
+        const result = await scoreCandidatesCombined(upload, [candidate(1)], async () => { throw new Error('403') })
+        expect(result).toEqual([])
     })
 })

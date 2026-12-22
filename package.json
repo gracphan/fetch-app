@@ -12,7 +12,9 @@
     "eval:collect": "tsx --env-file=.env.local scripts/eval/collect.mts",
     "eval:label": "tsx scripts/eval/label.mts",
     "eval:run": "tsx scripts/eval/run.mts",
-    "eval:bench": "tsx scripts/eval/bench.mts"
+    "eval:bench": "tsx scripts/eval/bench.mts",
+    "eval:bench-daily": "tsx --env-file=.env.local scripts/eval/bench-daily.mts",
+    "reembed": "tsx --env-file=.env.local scripts/reembed-uploads.mts"
   },
   "dependencies": {
     "@sendgrid/mail": "^8.1.6",

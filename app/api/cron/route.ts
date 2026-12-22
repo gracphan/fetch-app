@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-import { checkUpload } from '@/lib/matching'
+import { pruneEmbeddingCache } from '@/lib/embeddingStore'
+import { checkUpload, matchingMode, uploadColumns, type UploadRow } from '@/lib/matching'
+import { searchStores } from '@/lib/searchStores'
+import { createAdminClient } from '@/lib/supabase/admin'
 
 export async function GET(request: Request) {
     // Verify this is actually coming from Vercel Cron. Fail closed if the
@@ -10,15 +12,15 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    const started = Date.now()
     // Create client inside function so env vars are available
-    const supabase = createClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!,
-        process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
+    const supabase = createAdminClient()
+    const mode = matchingMode()
+    const stores = searchStores(supabase, mode)
 
     const { data: uploads, error } = await supabase
         .from('uploads')
-        .select('id, email, image_url, description, embedding')
+        .select(uploadColumns(mode))
         .eq('status', 'active')
         .not('embedding', 'is', null)
 
@@ -26,19 +28,30 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: error.message }, { status: 500 })
     }
 
-    console.log(`Processing ${uploads?.length ?? 0} active uploads`)
+    console.log(`Processing ${uploads?.length ?? 0} active uploads (matching: ${mode})`)
 
     const results = []
-    for (const upload of uploads ?? []) {
+    const cache = { hits: 0, misses: 0 }
+    for (const upload of (uploads ?? []) as unknown as UploadRow[]) {
         try {
-            const { newMatches } = await checkUpload(supabase, upload)
+            const { newMatches, emailed, cache: c } = await checkUpload(supabase, upload, { mode, stores })
+            cache.hits += c.hits
+            cache.misses += c.misses
             if (newMatches.length > 0) {
-                results.push({ upload_id: upload.id, matches_found: newMatches.length })
+                results.push({ upload_id: upload.id, matches_found: newMatches.length, emailed })
             }
         } catch (err) {
             console.error('Error processing upload', upload.id, err)
         }
     }
 
-    return NextResponse.json({ processed: uploads?.length ?? 0, results })
+    try {
+        await pruneEmbeddingCache(supabase)
+    } catch (err) {
+        console.error(err)
+    }
+
+    const summary = { processed: uploads?.length ?? 0, mode, results, cache, duration_ms: Date.now() - started }
+    console.log('Daily job finished', JSON.stringify({ ...summary, results: results.length }))
+    return NextResponse.json(summary)
 }

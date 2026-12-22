@@ -14,7 +14,7 @@
 import { parseArgs } from 'node:util'
 import { checkEmbeddingService, getEmbeddingDetailed, type EmbedTimings } from '../../lib/embedding'
 import { MAX_CANDIDATES } from '../../lib/scoring'
-import { loadDataset, MODES, saveResults, type Mode } from './common'
+import { loadDataset, MODE_OPTIONS, MODES, saveResults, type Mode } from './common'
 import { mean, percentile } from './metrics'
 
 const { values } = parseArgs({
@@ -26,7 +26,7 @@ const { values } = parseArgs({
 })
 const mode = values.mode as Mode
 if (!MODES.includes(mode)) throw new Error(`Unknown mode "${mode}". Use: ${MODES.join(', ')}`)
-const removeBackground = mode === 'bg_removed'
+const embedOptions = MODE_OPTIONS[mode]
 
 const searches = loadDataset()
     .slice(0, Number(values.uploads))
@@ -43,7 +43,7 @@ const stats: Record<Strategy, { searchMs: number[]; candidateMs: number[]; failu
 async function timedEmbed(strategy: Strategy, url: string) {
     const start = performance.now()
     try {
-        const { timingsMs } = await getEmbeddingDetailed(url, { removeBackground })
+        const { timingsMs } = await getEmbeddingDetailed(url, embedOptions)
         if (timingsMs) stats[strategy].stages.push(timingsMs)
     } catch {
         stats[strategy].failures++
@@ -63,7 +63,7 @@ async function runSearch(strategy: Strategy, urls: string[]) {
 
 await checkEmbeddingService()
 // Warm-up: the first call after the Space wakes up is much slower.
-await getEmbeddingDetailed(searches[0][0], { removeBackground }).catch(() => {})
+await getEmbeddingDetailed(searches[0][0], embedOptions).catch(() => {})
 
 const total = searches.length * Number(values.runs)
 let done = 0
@@ -92,7 +92,12 @@ const summary = (['sequential', 'concurrent'] as Strategy[]).map(strategy => {
         failures: st.failures,
         // Reported by the updated embedding service; measured on the server.
         server_stage_avg_ms: st.stages.length
-            ? { download: stageAvg('download'), remove_bg: stageAvg('remove_bg'), clip: stageAvg('clip') }
+            ? {
+                download: stageAvg('download'),
+                remove_bg: stageAvg('remove_bg'),
+                // Older service versions call the model step "clip".
+                model: st.stages.some(t => t.model !== undefined) ? stageAvg('model') : stageAvg('clip'),
+            }
             : null,
     }
 })
@@ -112,7 +117,7 @@ const stages = summary[0].server_stage_avg_ms
 if (stages) {
     console.log(
         `Server time per image (sequential): download ${Math.round(stages.download)}ms, ` +
-        `background removal ${Math.round(stages.remove_bg)}ms, CLIP ${Math.round(stages.clip)}ms`
+        `background removal ${Math.round(stages.remove_bg)}ms, ${embedOptions.model} model ${Math.round(stages.model)}ms`
     )
 } else {
     console.log('(Deploy the updated embedding service to see a per-stage breakdown.)')

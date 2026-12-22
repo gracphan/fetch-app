@@ -42,6 +42,48 @@ export interface ThresholdRow {
     f1: number
 }
 
+// One way of deciding what to show (e.g. "DINOv2 > 0.70"), and how it did.
+export interface OperatingPoint {
+    rule: string
+    kept: number
+    truePositives: number
+    falsePositives: number
+    precision: number
+    recall: number
+}
+
+// Applies a show/hide rule to labeled items.
+export function evaluateRule<T extends { isMatch: boolean }>(
+    items: T[],
+    rule: string,
+    show: (item: T) => boolean
+): OperatingPoint {
+    const positives = items.filter(i => i.isMatch).length
+    const kept = items.filter(show)
+    const tp = kept.filter(i => i.isMatch).length
+    return {
+        rule,
+        kept: kept.length,
+        truePositives: tp,
+        falsePositives: kept.length - tp,
+        precision: kept.length === 0 ? 0 : tp / kept.length,
+        recall: positives === 0 ? 0 : tp / positives,
+    }
+}
+
+// The point that shows the most correct results while staying at or above the
+// target precision (ties go to fewer wrong results). Null if none reaches it.
+// This compares methods whose scores are on different scales fairly.
+export function bestAtPrecision(points: OperatingPoint[], target: number): OperatingPoint | null {
+    let best: OperatingPoint | null = null
+    for (const p of points) {
+        if (p.kept === 0 || p.precision < target) continue
+        if (!best || p.truePositives > best.truePositives ||
+            (p.truePositives === best.truePositives && p.falsePositives < best.falsePositives)) best = p
+    }
+    return best
+}
+
 // For each threshold, treats similarity > threshold as "shown to the user",
 // the same rule the app uses.
 export function thresholdSweep(

@@ -8,6 +8,9 @@ export interface Upload {
     image_url: string
     status: 'active' | 'paused'
     created_at: string
+    // Optional columns (see the README's SQL). Missing until they're added.
+    last_checked_at?: string | null  // last search, by the daily job or "Search now"
+    last_viewed_at?: string | null   // when the user last opened its page
 }
 
 export interface Match {
@@ -20,4 +23,8 @@ export interface Match {
     source: string
     rejected: boolean
     confirmed: boolean
+    // Combined matching only. Missing on older rows, which count as 'strong'.
+    tier?: 'strong' | 'possible'
+    dino_similarity?: number | null
+    created_at?: string  // optional column: when the match was found
 }

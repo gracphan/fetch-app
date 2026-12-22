@@ -5,18 +5,27 @@ import { checkUpload } from '@/lib/matching'
 import { GET as cron } from '@/app/api/cron/route'
 import { POST as checkMatches } from '@/app/api/check-matches/route'
 
-vi.mock('@/lib/matching', () => ({ checkUpload: vi.fn() }))
+vi.mock('@/lib/matching', async importOriginal => ({
+    ...(await importOriginal<typeof import('@/lib/matching')>()),
+    checkUpload: vi.fn(),
+}))
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
 
-const noMatches = { found: [], newMatches: [], totalChecked: 0 }
+const noMatches = { found: [], newMatches: [], emailed: 0, totalChecked: 0, cache: { hits: 0, misses: 0 } }
 
 describe('GET /api/cron', () => {
     const uploads = [{ id: 'a' }, { id: 'b' }]
+    let selected: string[]
 
     beforeEach(() => {
+        selected = []
         // from('uploads').select().eq().not() -> the active uploads
-        const query = { select: () => query, eq: () => query, not: async () => ({ data: uploads, error: null }) }
+        const query = {
+            select: (columns: string) => { selected.push(columns); return query },
+            eq: () => query,
+            not: async () => ({ data: uploads, error: null }),
+        }
         vi.mocked(createServiceClient).mockReturnValue({ from: () => query } as never)
         vi.mocked(checkUpload).mockResolvedValue(noMatches)
         vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -49,13 +58,51 @@ describe('GET /api/cron', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         vi.mocked(checkUpload)
             .mockRejectedValueOnce(new Error('SerpAPI down'))
-            .mockResolvedValueOnce({ found: [], newMatches: [{} as never, {} as never], totalChecked: 10 })
+            .mockResolvedValueOnce({ found: [], newMatches: [{} as never, {} as never], emailed: 1, totalChecked: 10, cache: { hits: 7, misses: 3 } })
 
         const res = await call('Bearer right')
 
         expect(res.status).toBe(200)
         expect(checkUpload).toHaveBeenCalledTimes(2)
-        expect(await res.json()).toEqual({ processed: 2, results: [{ upload_id: 'b', matches_found: 2 }] })
+        expect(await res.json()).toMatchObject({
+            processed: 2,
+            results: [{ upload_id: 'b', matches_found: 2, emailed: 1 }],
+            cache: { hits: 7, misses: 3 },
+        })
+    })
+
+    it('passes the listing-embedding cache to every search', async () => {
+        vi.stubEnv('CRON_SECRET', 'right')
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+
+        await call('Bearer right')
+
+        for (const args of vi.mocked(checkUpload).mock.calls) {
+            expect(args[2]?.stores?.clip).toMatchObject({ getMany: expect.any(Function), saveMany: expect.any(Function) })
+        }
+    })
+
+    it('uses CLIP alone unless MATCHING_MODE=combined', async () => {
+        vi.stubEnv('CRON_SECRET', 'right')
+
+        await call('Bearer right')
+
+        expect(selected[0]).not.toContain('dino_embedding')
+        expect(vi.mocked(checkUpload).mock.calls[0][2]).toMatchObject({ mode: 'clip' })
+        expect(vi.mocked(checkUpload).mock.calls[0][2]?.stores?.dinov2).toBeUndefined()
+    })
+
+    it('loads DINOv2 embeddings and both caches in combined mode', async () => {
+        vi.stubEnv('CRON_SECRET', 'right')
+        vi.stubEnv('MATCHING_MODE', 'combined')
+
+        const res = await call('Bearer right')
+
+        expect(selected[0]).toContain('dino_embedding')
+        const options = vi.mocked(checkUpload).mock.calls[0][2]
+        expect(options).toMatchObject({ mode: 'combined' })
+        expect(options?.stores?.dinov2).toMatchObject({ getMany: expect.any(Function) })
+        expect(await res.json()).toMatchObject({ mode: 'combined' })
     })
 })
 
@@ -108,12 +155,18 @@ describe('POST /api/check-matches', () => {
 
     it('returns the number of new matches', async () => {
         signIn({ id: 'user-1' })
-        vi.mocked(checkUpload).mockResolvedValue({ found: [{} as never], newMatches: [{} as never], totalChecked: 10 })
+        vi.mocked(checkUpload).mockResolvedValue({
+            found: [{} as never, {} as never],
+            newMatches: [{ tier: 'strong' } as never, { tier: 'possible' } as never],
+            emailed: 1,
+            totalChecked: 10,
+            cache: { hits: 0, misses: 0 },
+        })
 
         const res = await call({ upload_id: 'u1' })
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toMatchObject({ new_matches: 1, total_checked: 10 })
+        expect(await res.json()).toMatchObject({ new_matches: 2, new_strong: 1, new_possible: 1, total_checked: 10 })
     })
 
     it('returns 500 without details when the search fails', async () => {

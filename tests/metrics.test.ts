@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { percentile, precisionAtK, recallAtK, reciprocalRank, thresholdSweep } from '../scripts/eval/metrics'
+import { bestAtPrecision, evaluateRule, percentile, precisionAtK, recallAtK, reciprocalRank, thresholdSweep } from '../scripts/eval/metrics'
 
 // Ranked list: true = labeled match. Matches at ranks 2 and 4.
 const ranked = [false, true, false, true, false, false]
@@ -64,5 +64,43 @@ describe('thresholdSweep', () => {
     it('handles a cutoff that keeps nothing', () => {
         const [row] = thresholdSweep(items, [0.99])
         expect(row).toMatchObject({ kept: 0, precision: 0, recall: 0, f1: 0 })
+    })
+})
+
+describe('evaluateRule', () => {
+    const items = [
+        { isMatch: true, s: 0.9 }, { isMatch: true, s: 0.6 },
+        { isMatch: false, s: 0.8 }, { isMatch: false, s: 0.2 },
+    ]
+
+    it('counts what the rule shows', () => {
+        expect(evaluateRule(items, '> 0.5', i => i.s > 0.5)).toEqual({
+            rule: '> 0.5', kept: 3, truePositives: 2, falsePositives: 1, precision: 2 / 3, recall: 1,
+        })
+    })
+
+    it('reports zero precision when nothing is shown', () => {
+        expect(evaluateRule(items, 'none', () => false)).toMatchObject({ kept: 0, precision: 0, recall: 0 })
+    })
+})
+
+describe('bestAtPrecision', () => {
+    const point = (rule: string, tp: number, fp: number) => ({
+        rule, kept: tp + fp, truePositives: tp, falsePositives: fp, precision: tp / (tp + fp), recall: tp / 10,
+    })
+
+    it('picks the most correct results that still meet the target', () => {
+        const points = [point('a', 9, 3), point('b', 8, 1), point('c', 5, 0)]
+        expect(bestAtPrecision(points, 0.85)?.rule).toBe('b')
+        expect(bestAtPrecision(points, 0.95)?.rule).toBe('c')
+    })
+
+    it('breaks ties with fewer wrong results', () => {
+        expect(bestAtPrecision([point('a', 8, 1), point('b', 8, 0)], 0.8)?.rule).toBe('b')
+    })
+
+    it('returns null when nothing reaches the target or nothing is shown', () => {
+        expect(bestAtPrecision([point('a', 1, 1)], 0.9)).toBeNull()
+        expect(bestAtPrecision([{ ...point('a', 0, 0), precision: 0 }], 0)).toBeNull()
     })
 })
