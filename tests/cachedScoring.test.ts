@@ -74,11 +74,13 @@ describe('scoreWithCache', () => {
 
     it('does not cache images that failed to embed', async () => {
         vi.mocked(getEmbedding).mockRejectedValueOnce(new Error('403'))
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
         const { store, rows } = memoryStore()
 
-        await scoreWithCache(UPLOAD, [candidate(1), candidate(2)], store)
+        const result = await scoreWithCache(UPLOAD, [candidate(1), candidate(2)], store)
 
         expect(rows.size).toBe(1)
+        expect(result).toMatchObject({ attempted: 2, failed: 1 })
     })
 })
 
@@ -101,6 +103,16 @@ describe('scoreCombinedWithCache', () => {
         expect(cache).toEqual({ hits: 0, misses: 2 })
         expect(clip.rows.size).toBe(2)
         expect(dinov2.rows.size).toBe(2)
+    })
+
+    it('counts listings that failed to embed', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        vi.mocked(getBothEmbeddings).mockRejectedValueOnce(new Error('503'))
+
+        const result = await scoreCombinedWithCache(BOTH, [candidate(1), candidate(2)])
+
+        expect(result).toMatchObject({ attempted: 2, failed: 1 })
+        expect(result.found).toHaveLength(1)
     })
 
     it('counts a hit only when both models are cached', async () => {

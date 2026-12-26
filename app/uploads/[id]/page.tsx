@@ -88,6 +88,8 @@ export default function UploadDetail({
                 })
             } else if (possible > 0) {
                 setNotice({ kind: 'info', text: `No close matches yet, but ${countLabel(possible, 'possible match', 'possible matches')} to look at below.` })
+            } else if (body.unscored > 0) {
+                setNotice({ kind: 'info', text: `Nothing new, but ${countLabel(body.unscored, 'listing', 'listings')} couldn't be checked. Fetch will try again tomorrow.` })
             } else {
                 setNotice({ kind: 'info', text: "Nothing new this time. Fetch will keep checking every day." })
             }

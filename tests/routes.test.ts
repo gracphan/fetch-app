@@ -12,7 +12,7 @@ vi.mock('@/lib/matching', async importOriginal => ({
 vi.mock('@supabase/supabase-js', () => ({ createClient: vi.fn() }))
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
 
-const noMatches = { found: [], newMatches: [], emailed: 0, totalChecked: 0, cache: { hits: 0, misses: 0 } }
+const noMatches = { found: [], newMatches: [], emailed: 0, totalChecked: 0, unscored: 0, cache: { hits: 0, misses: 0 } }
 
 describe('GET /api/cron', () => {
     const uploads = [{ id: 'a' }, { id: 'b' }]
@@ -58,7 +58,7 @@ describe('GET /api/cron', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         vi.mocked(checkUpload)
             .mockRejectedValueOnce(new Error('SerpAPI down'))
-            .mockResolvedValueOnce({ found: [], newMatches: [{} as never, {} as never], emailed: 1, totalChecked: 10, cache: { hits: 7, misses: 3 } })
+            .mockResolvedValueOnce({ found: [], newMatches: [{} as never, {} as never], emailed: 1, totalChecked: 10, unscored: 0, cache: { hits: 7, misses: 3 } })
 
         const res = await call('Bearer right')
 
@@ -66,6 +66,7 @@ describe('GET /api/cron', () => {
         expect(checkUpload).toHaveBeenCalledTimes(2)
         expect(await res.json()).toMatchObject({
             processed: 2,
+            failed: 1,
             results: [{ upload_id: 'b', matches_found: 2, emailed: 1 }],
             cache: { hits: 7, misses: 3 },
         })
@@ -160,13 +161,14 @@ describe('POST /api/check-matches', () => {
             newMatches: [{ tier: 'strong' } as never, { tier: 'possible' } as never],
             emailed: 1,
             totalChecked: 10,
+            unscored: 3,
             cache: { hits: 0, misses: 0 },
         })
 
         const res = await call({ upload_id: 'u1' })
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toMatchObject({ new_matches: 2, new_strong: 1, new_possible: 1, total_checked: 10 })
+        expect(await res.json()).toMatchObject({ new_matches: 2, new_strong: 1, new_possible: 1, total_checked: 10, unscored: 3 })
     })
 
     it('returns 500 without details when the search fails', async () => {

@@ -30,14 +30,21 @@ const row = (n: number) => ({
     source: 'shop.example',
 })
 
-// Fake Supabase client: from('matches').upsert(...).select(...) resolves to `result`.
-function fakeSupabase(result: { data: unknown; error: unknown }) {
+const missingColumn = { data: null, error: { code: '42703', message: 'column matches.emailed_at does not exist' } }
+
+// Fake Supabase client: from('matches').upsert(...).select(...) resolves to `result`,
+// and the query for matches not emailed yet resolves to `unsent`. By default
+// the emailed_at column doesn't exist, so only new matches are emailed.
+function fakeSupabase(result: { data: unknown; error: unknown }, unsent: { data: unknown; error: unknown } = missingColumn) {
     const select = vi.fn(async () => result)
     const upsert = vi.fn((...args: unknown[]) => { void args; return { select } })
     const eq = vi.fn(async () => ({ error: null }))
-    const update = vi.fn((...args: unknown[]) => { void args; return { eq } })
-    const client = { from: vi.fn(() => ({ upsert, update })) } as unknown as SupabaseClient
-    return { client, upsert, update }
+    const markEmailed = vi.fn(async (...args: unknown[]) => { void args; return { error: null as { message: string } | null } })
+    const is = vi.fn(async () => unsent)
+    const unsentQuery = { eq: vi.fn(() => unsentQuery), is }
+    const update = vi.fn((...args: unknown[]) => { void args; return { eq, in: markEmailed } })
+    const client = { from: vi.fn(() => ({ upsert, update, select: () => unsentQuery })) } as unknown as SupabaseClient
+    return { client, upsert, update, markEmailed, unsentQuery }
 }
 
 beforeEach(() => {
@@ -111,6 +118,74 @@ describe('checkUpload', () => {
         const { client } = fakeSupabase({ data: [row(1)], error: null })
 
         await expect(checkUpload(client, upload)).resolves.toMatchObject({ newMatches: [row(1)] })
+    })
+
+    describe('with the emailed_at column', () => {
+        const unsentRow = (n: number, tier?: string) => ({ id: `m${n}`, ...row(n), ...(tier && { tier }) })
+
+        it('emails unsent matches from earlier runs, then marks them as emailed', async () => {
+            vi.mocked(searchGoogleLens).mockResolvedValue([lens(1)])
+            // Nothing newly inserted, but listing 1's email failed last time.
+            const { client, markEmailed, unsentQuery } = fakeSupabase({ data: [], error: null }, { data: [unsentRow(1)], error: null })
+
+            const result = await checkUpload(client, upload)
+
+            expect(sendMatchEmail).toHaveBeenCalledExactlyOnceWith(upload.email, upload.image_url, 'pink pig', [unsentRow(1)])
+            expect(markEmailed).toHaveBeenCalledWith('id', ['m1'])
+            expect(unsentQuery.eq).toHaveBeenCalledWith('upload_id', 'upload-1')
+            expect(unsentQuery.eq).toHaveBeenCalledWith('rejected', false)
+            expect(result.emailed).toBe(1)
+        })
+
+        it('leaves matches unsent when the email fails', async () => {
+            vi.mocked(searchGoogleLens).mockResolvedValue([lens(1)])
+            vi.mocked(sendMatchEmail).mockRejectedValueOnce(new Error('SendGrid down'))
+            vi.spyOn(console, 'error').mockImplementation(() => {})
+            const { client, markEmailed } = fakeSupabase({ data: [row(1)], error: null }, { data: [unsentRow(1)], error: null })
+
+            const result = await checkUpload(client, upload)
+
+            expect(markEmailed).not.toHaveBeenCalled()
+            expect(result.emailed).toBe(0)
+        })
+
+        it('never emails possible matches, even in clip mode', async () => {
+            vi.mocked(searchGoogleLens).mockResolvedValue([])
+            const { client, markEmailed } = fakeSupabase({ data: [], error: null }, { data: [unsentRow(1, 'possible')], error: null })
+
+            await checkUpload(client, upload)
+
+            expect(sendMatchEmail).not.toHaveBeenCalled()
+            expect(markEmailed).not.toHaveBeenCalled()
+        })
+
+        it('sends nothing when unsent matches cannot be loaded, leaving them for next time', async () => {
+            vi.mocked(searchGoogleLens).mockResolvedValue([lens(1)])
+            vi.spyOn(console, 'error').mockImplementation(() => {})
+            const { client } = fakeSupabase({ data: [row(1)], error: null }, { data: null, error: { code: '57014', message: 'timeout' } })
+
+            await expect(checkUpload(client, upload)).resolves.toMatchObject({ newMatches: [row(1)], emailed: 0 })
+            expect(sendMatchEmail).not.toHaveBeenCalled()
+        })
+    })
+
+    it('fails, without recording a check, when no listing could be embedded', async () => {
+        vi.mocked(searchGoogleLens).mockResolvedValue([lens(1), lens(2)])
+        vi.mocked(getEmbedding).mockRejectedValue(new Error('503'))
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const { client, update } = fakeSupabase({ data: [], error: null })
+
+        await expect(checkUpload(client, upload)).rejects.toThrow(/None of the 2 listings/)
+        expect(update).not.toHaveBeenCalled()
+    })
+
+    it('still succeeds, and reports it, when only some listings fail to embed', async () => {
+        vi.mocked(searchGoogleLens).mockResolvedValue([lens(1), lens(2)])
+        vi.mocked(getEmbedding).mockRejectedValueOnce(new Error('403'))
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const { client } = fakeSupabase({ data: [row(2)], error: null })
+
+        await expect(checkUpload(client, upload)).resolves.toMatchObject({ newMatches: [row(2)], unscored: 1 })
     })
 
     it('records when the upload was last checked, even with no matches', async () => {

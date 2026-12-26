@@ -27,4 +27,5 @@ export interface Match {
     tier?: 'strong' | 'possible'
     dino_similarity?: number | null
     created_at?: string  // optional column: when the match was found
+    emailed_at?: string | null  // optional column: when it was emailed; null = not sent
 }

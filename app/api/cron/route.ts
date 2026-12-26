@@ -32,15 +32,18 @@ export async function GET(request: Request) {
 
     const results = []
     const cache = { hits: 0, misses: 0 }
+    let failed = 0
     for (const upload of (uploads ?? []) as unknown as UploadRow[]) {
         try {
             const { newMatches, emailed, cache: c } = await checkUpload(supabase, upload, { mode, stores })
             cache.hits += c.hits
             cache.misses += c.misses
-            if (newMatches.length > 0) {
+            // emailed can be above 0 with no new matches: a retried email.
+            if (newMatches.length > 0 || emailed > 0) {
                 results.push({ upload_id: upload.id, matches_found: newMatches.length, emailed })
             }
         } catch (err) {
+            failed++
             console.error('Error processing upload', upload.id, err)
         }
     }
@@ -51,7 +54,7 @@ export async function GET(request: Request) {
         console.error(err)
     }
 
-    const summary = { processed: uploads?.length ?? 0, mode, results, cache, duration_ms: Date.now() - started }
+    const summary = { processed: uploads?.length ?? 0, failed, mode, results, cache, duration_ms: Date.now() - started }
     console.log('Daily job finished', JSON.stringify({ ...summary, results: results.length }))
     return NextResponse.json(summary)
 }

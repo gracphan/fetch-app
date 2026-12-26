@@ -10,7 +10,7 @@ Upload a photo of something you're looking for, such as a discontinued toy, a vi
 4. **Filter.** Each of the top 10 results is embedded and compared to the original by cosine similarity. There are two matching modes, set with `MATCHING_MODE`:
    - **`clip`** (default): CLIP alone. Results above **0.85** are matches.
    - **`combined`**: CLIP and DINOv2 together, in two tiers. A result is a **match** when both models agree (CLIP > 0.82 and DINOv2 > 0.73). It's a **possible match** when only one of them is fairly sure (CLIP > 0.85 or DINOv2 > 0.70). On the labeled eval set, matches were 96% correct (91 right, 4 wrong). CLIP alone at 0.85 was 84% correct (105 right, 20 wrong).
-5. **Notify.** New matches are saved to the `matches` table and emailed to the user through SendGrid. Possible matches are saved and shown in the app, but not emailed. Matches the user dismissed are never shown or emailed again.
+5. **Notify.** New matches are saved to the `matches` table and emailed to the user through SendGrid. Possible matches are saved and shown in the app, but not emailed. Matches the user dismissed are never shown or emailed again. If an email fails to send, its matches are included in the next search's email.
 
 A Vercel Cron job runs step 3 onward every day at 09:00 UTC for every upload whose status is `active`. Users can also run a search from the upload's page with **Search now**, and a new upload runs its first search right away.
 
@@ -139,6 +139,7 @@ create table matches (
   tier        text not null default 'strong',  -- 'strong' (emailed) | 'possible' (app only)
   dino_similarity float8,                      -- combined mode
   created_at  timestamptz not null default now(),
+  emailed_at  timestamptz,                     -- null until emailed; unsent ones are retried
   unique (upload_id, listing_url)
 );
 ```
@@ -158,6 +159,17 @@ alter table uploads add column if not exists last_checked_at timestamptz;
 alter table uploads add column if not exists last_viewed_at timestamptz;
 alter table matches add column if not exists created_at timestamptz not null default now();
 ```
+
+**Upgrading for email retries:** a match whose email fails is retried on the next search once `matches.emailed_at` exists. Deploy the new code first, then run this. The temporary default marks all existing matches as already emailed; without it, users would be emailed all their old matches again.
+
+```sql
+begin;
+alter table matches add column if not exists emailed_at timestamptz default now();
+alter table matches alter column emailed_at drop default;
+commit;
+```
+
+**DINOv2 embeddings for older uploads** (combined mode):
 
 ```bash
 npm run reembed -- --dry-run   # list the uploads that need it

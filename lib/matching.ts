@@ -56,6 +56,51 @@ async function markChecked(supabase: SupabaseClient, uploadId: string) {
     }
 }
 
+type SavedMatch = ScoredMatch & { id: string }
+
+const isStrong = (m: ScoredMatch) => (m.tier ?? 'strong') === 'strong'
+
+// Emails every strong match that hasn't been emailed yet, including ones from
+// earlier runs whose email failed, and returns how many were sent. emailed_at is
+// set only after SendGrid accepts the email, so a failure is retried on the next
+// search. (A crash between the two can repeat an email, but never lose one.)
+// Never fails the search: the matches are already saved.
+async function emailPendingMatches(supabase: SupabaseClient, upload: UploadRow, newMatches: ScoredMatch[]): Promise<number> {
+    try {
+        // '*' because the tier column may not exist in clip mode.
+        const { data, error } = await supabase
+            .from('matches')
+            .select('*')
+            .eq('upload_id', upload.id)
+            .eq('rejected', false)
+            .is('emailed_at', null)
+
+        // 42703 = undefined column: emailed_at hasn't been added yet (see the
+        // README). Email just the new matches, without retries.
+        const canTrack = error?.code !== '42703'
+        if (error && canTrack) throw new Error(`Loading unsent matches failed: ${error.message}`)
+
+        // Possible matches are saved for the app but never emailed.
+        const pending = ((data ?? []) as SavedMatch[]).filter(isStrong)
+        const toEmail = canTrack ? pending : newMatches.filter(isStrong)
+        if (toEmail.length === 0) return 0
+
+        await sendMatchEmail(upload.email, upload.image_url, upload.description ?? '', toEmail)
+
+        if (canTrack) {
+            const { error: markError } = await supabase
+                .from('matches')
+                .update({ emailed_at: new Date().toISOString() })
+                .in('id', pending.map(m => m.id))
+            if (markError) console.error('Email sent but emailed_at not saved; it may be sent again. Upload', upload.id, markError.message)
+        }
+        return toEmail.length
+    } catch (err) {
+        console.error('Emailing matches failed for upload', upload.id, err)
+        return 0
+    }
+}
+
 export async function checkUpload(supabase: SupabaseClient, upload: UploadRow, options: CheckOptions = {}) {
     const mode = options.mode ?? 'clip'
     const clipEmbedding = parseEmbedding(upload.embedding)
@@ -66,7 +111,7 @@ export async function checkUpload(supabase: SupabaseClient, upload: UploadRow, o
         : null
 
     const candidates = await searchGoogleLens(upload.image_url)
-    const { found, cache } = dinoEmbedding
+    const { found, cache, attempted, failed } = dinoEmbedding
         ? await scoreCombinedWithCache(
             { clip: clipEmbedding, dinov2: dinoEmbedding },
             candidates,
@@ -74,12 +119,18 @@ export async function checkUpload(supabase: SupabaseClient, upload: UploadRow, o
         )
         : await scoreWithCache(clipEmbedding, candidates, options.stores?.clip)
 
+    // Nothing could be compared, so this isn't "no matches". Fail the search
+    // instead of recording the upload as checked.
+    if (attempted > 0 && failed === attempted) {
+        throw new Error(`None of the ${attempted} listings could be embedded`)
+    }
+
     // The same listing can appear twice in one Lens response.
     const unique = [...new Map(found.map(m => [m.listing_url, m])).values()]
 
     // Insert only listings never saved for this upload before (rejected ones
     // included, since they're kept as rows), and get back just the rows that
-    // were actually inserted. Those are the only ones worth emailing about.
+    // were actually inserted.
     let newMatches: ScoredMatch[] = []
     if (unique.length > 0) {
         const rows = unique.map(m => mode === 'combined'
@@ -98,15 +149,7 @@ export async function checkUpload(supabase: SupabaseClient, upload: UploadRow, o
 
     await markChecked(supabase, upload.id)
 
-    // Possible matches are saved for the app but never emailed.
-    const toEmail = newMatches.filter(m => (m.tier ?? 'strong') === 'strong')
-    if (toEmail.length > 0) {
-        try {
-            await sendMatchEmail(upload.email, upload.image_url, upload.description ?? '', toEmail)
-        } catch (err) {
-            console.error('SendGrid error for upload', upload.id, err)
-        }
-    }
+    const emailed = await emailPendingMatches(supabase, upload, newMatches)
 
-    return { found, newMatches, emailed: toEmail.length, totalChecked: candidates.length, cache }
+    return { found, newMatches, emailed, totalChecked: candidates.length, unscored: failed, cache }
 }

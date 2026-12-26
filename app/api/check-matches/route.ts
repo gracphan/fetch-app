@@ -35,7 +35,7 @@ export async function POST(request: Request) {
         // written with the admin client. The upload itself was looked up above
         // with the user's own client, so they can only search their own uploads.
         const stores = searchStores(createAdminClient(), mode)
-        const { found, newMatches, totalChecked } = await checkUpload(
+        const { found, newMatches, totalChecked, unscored } = await checkUpload(
             supabase, upload as unknown as UploadRow, { mode, stores }
         )
         return NextResponse.json({
@@ -44,6 +44,7 @@ export async function POST(request: Request) {
             new_strong: newMatches.filter(m => (m.tier ?? 'strong') === 'strong').length,
             new_possible: newMatches.filter(m => m.tier === 'possible').length,
             total_checked: totalChecked,
+            unscored,
         })
     } catch (err) {
         console.error('check-matches failed for upload', uploadId, err)

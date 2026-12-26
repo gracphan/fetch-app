@@ -9,6 +9,35 @@ import { MAX_CANDIDATES, scoreCandidates, scoreCandidatesCombined, type LensResu
 export interface CachedScoringResult {
     found: ScoredMatch[]
     cache: { hits: number; misses: number }
+    // Listings whose image needed a similarity score, and how many of those
+    // couldn't be embedded (broken image, or the embedding service is down).
+    attempted: number
+    failed: number
+}
+
+// Wraps an embed function to count its calls and failures. scoreCandidates skips
+// listings that fail, so without this an outage looks the same as "no matches".
+function countFailures<T>(embed: (imageUrl: string) => Promise<T>) {
+    const counts = { attempted: 0, failed: 0 }
+    let firstError: unknown
+    return {
+        counts,
+        embed: async (imageUrl: string): Promise<T> => {
+            counts.attempted++
+            try {
+                return await embed(imageUrl)
+            } catch (err) {
+                counts.failed++
+                firstError ??= err
+                throw err
+            }
+        },
+        log() {
+            if (counts.failed > 0) {
+                console.warn(`${counts.failed} of ${counts.attempted} listings could not be embedded. First error:`, firstError)
+            }
+        },
+    }
 }
 
 // Cache problems are logged and never fail the search: it falls back to embedding.
@@ -30,13 +59,15 @@ export async function scoreWithCache(
     }
 
     const fresh = new Map<string, number[]>()
-    const found = await scoreCandidates(uploadEmbedding, candidates, async imageUrl => {
+    const counter = countFailures(async (imageUrl: string) => {
         const hit = cached.get(imageUrl)
         if (hit) return hit
         const embedding = await getEmbedding(imageUrl, embedOptions)
         fresh.set(imageUrl, embedding)
         return embedding
     })
+    const found = await scoreCandidates(uploadEmbedding, candidates, counter.embed)
+    counter.log()
 
     if (store) {
         try {
@@ -46,7 +77,7 @@ export async function scoreWithCache(
         }
     }
 
-    return { found, cache: { hits: cached.size, misses: fresh.size } }
+    return { found, cache: { hits: cached.size, misses: fresh.size }, ...counter.counts }
 }
 
 export interface CombinedStores {
@@ -80,7 +111,7 @@ export async function scoreCombinedWithCache(
 
     const hits = new Set<string>()
     const fresh = new Map<string, BothEmbeddings>()
-    const found = await scoreCandidatesCombined(upload, candidates, async imageUrl => {
+    const counter = countFailures(async (imageUrl: string) => {
         const clip = clipCached.get(imageUrl)
         const dinov2 = dinoCached.get(imageUrl)
         if (clip && dinov2) {
@@ -91,6 +122,8 @@ export async function scoreCombinedWithCache(
         fresh.set(imageUrl, both)
         return both
     })
+    const found = await scoreCandidatesCombined(upload, candidates, counter.embed)
+    counter.log()
 
     if (stores) {
         try {
@@ -106,5 +139,5 @@ export async function scoreCombinedWithCache(
         }
     }
 
-    return { found, cache: { hits: hits.size, misses: fresh.size } }
+    return { found, cache: { hits: hits.size, misses: fresh.size }, ...counter.counts }
 }
